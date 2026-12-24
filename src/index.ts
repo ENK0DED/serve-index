@@ -140,22 +140,28 @@ export const serveIndex = (root: string, options: ServeIndexOptions = {}): Retur
     const resolvedPreset = await resolvedPresetPromise;
     const directory = rewriteRequestPath ? (rewriteRequestPath(displayDirectory) ?? displayDirectory) : displayDirectory;
 
-    try {
-      const assetResponse = await handleTemplateAssetRequest({ c, directory, resolvedPreset });
-      if (assetResponse) {
-        return assetResponse;
-      }
-    } catch (error) {
-      return handleMiddlewareError(error, next);
-    }
-
     const rootRealPath = await resolvedRootPromise;
     const requestedPath = validateRequestedPath(directory, Boolean(options.hidden), rootRealPath);
 
     try {
       const resolvedPath = await resolveContainedPath(rootRealPath, requestedPath);
-      return handleResolvedRequest({ c, directory: displayDirectory, filterFn, resolvedPath, resolvedPreset, rootRealPath, serveIndexOptions: options, url });
+      return await handleResolvedRequest({
+        c,
+        directory: displayDirectory,
+        filterFn,
+        resolvedPath,
+        resolvedPreset,
+        rootRealPath,
+        serveIndexOptions: options,
+        url,
+      });
     } catch (error) {
+      if (getErrorCode(error) === 'ENOENT') {
+        // Preset icons are a fallback only. Honor real files and directories
+        // at the same path, including when mounted below a URL prefix.
+        const asset = await handleTemplateAssetRequest({ c, directory, resolvedPreset });
+        if (asset) return asset;
+      }
       return handleMiddlewareError(error, next);
     }
   });

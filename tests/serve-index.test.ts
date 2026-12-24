@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +30,65 @@ describe('@enk0ded/serve-index', () => {
 
   afterEach(async () => {
     await Promise.all(cleanupDirs.splice(0).map(async (dir) => rm(dir, { force: true, recursive: true })));
+  });
+
+  test.each(['express', 'apache', 'nginx'] as const)('serves real icons under a mount with %s', async (preset) => {
+    const root = await makeTempDir();
+    cleanupDirs.push(root);
+    await mkdir(path.join(root, 'icons'));
+    await writeFile(path.join(root, 'icons', 'blank.gif'), 'real content');
+
+    const app = new Hono();
+    app.use('/assets/*', mountServeIndex(root, { preset }));
+    const listing = await app.request('/assets/icons/');
+    expect(listing.status).toBe(200);
+    expect(await listing.text()).toContain('blank.gif');
+    const icon = await app.request('/assets/icons/blank.gif');
+    expect(icon.status).toBe(200);
+    expect(await icon.text()).toBe('real content');
+  });
+
+  test.each(['pending open', 'read error', 'partial range'])('closes the file once on %s', async (scenario) => {
+    const root = await makeTempDir();
+    cleanupDirs.push(root);
+    const file = path.join(root, 'file.txt');
+    await writeFile(file, Buffer.alloc(200_000));
+    const app = new Hono();
+    app.use('/assets/*', mountServeIndex(root));
+    const handle = await fs.open(file);
+    const close = spyOn(handle, 'close');
+    const opened = Promise.withResolvers<typeof handle>();
+    const open = spyOn(fs, 'open').mockReturnValueOnce(opened.promise);
+    try {
+      if (scenario === 'read error') {
+        spyOn(handle, 'read').mockRejectedValueOnce(new Error('read failed'));
+      }
+
+      const response = await app.request('/assets/file.txt', { headers: { Range: 'bytes=10-190000' } });
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('Expected file response');
+      const firstRead = reader.read();
+      if (scenario === 'pending open') {
+        const cancellation = reader.cancel();
+        opened.resolve(handle);
+        await cancellation;
+        await firstRead;
+      } else {
+        opened.resolve(handle);
+        if (scenario === 'read error') {
+          await expect(firstRead).rejects.toThrow('read failed');
+        } else {
+          expect((await firstRead).done).toBeFalse();
+          await reader.cancel();
+        }
+      }
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
+      close.mockRestore();
+      if (handle.fd !== -1) await handle.close();
+    }
   });
 
   test('renders a directory listing', async () => {

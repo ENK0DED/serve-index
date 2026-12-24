@@ -41,8 +41,8 @@ pnpm add @enk0ded/serve-index hono
 ## Quick Start
 
 ```ts
-import { Hono } from 'hono';
 import { serveIndex } from '@enk0ded/serve-index';
+import { Hono } from 'hono';
 
 const app = new Hono();
 

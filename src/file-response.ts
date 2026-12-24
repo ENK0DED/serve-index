@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { open } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { Context } from 'hono';
@@ -145,52 +145,41 @@ const streamFile = (filePath: string, range?: ByteRange): ReadableStream<Uint8Ar
   const start = range?.start ?? 0;
   const end = range?.end;
   let position = start;
-  let fileHandle: Awaited<ReturnType<typeof open>> | undefined = undefined;
+  const opened = fs.open(filePath, 'r');
+  let closing: Promise<void> | undefined = undefined;
 
   const closeFileHandle = async () => {
-    if (!fileHandle) {
-      return;
-    }
-
-    const handle = fileHandle;
-    fileHandle = undefined;
+    const handle = await opened;
     await handle.close();
   };
 
-  const getFileHandle = () => {
-    if (!fileHandle) {
-      throw new Error('File handle not initialized');
-    }
-
-    return fileHandle;
-  };
+  // Cancellation can race with both open and read. All terminal paths
+  // await the same close operation, even before a handle is available.
+  const close = async () => (closing ??= closeFileHandle());
 
   return new ReadableStream({
-    async cancel() {
-      await closeFileHandle();
-    },
+    cancel: close,
     async pull(controller) {
-      const remaining = end !== undefined ? end - position + 1 : STREAM_CHUNK_SIZE;
-      const buf = new Uint8Array(Math.min(STREAM_CHUNK_SIZE, remaining));
-      const handle = getFileHandle();
-      const { bytesRead } = await handle.read(buf, 0, buf.length, position);
+      const handle = await opened;
+      if (closing) return;
 
-      if (bytesRead === 0) {
-        controller.close();
-        await closeFileHandle();
-        return;
+      try {
+        const remaining = end !== undefined ? end - position + 1 : STREAM_CHUNK_SIZE;
+        const buf = new Uint8Array(Math.min(STREAM_CHUNK_SIZE, remaining));
+        const { bytesRead } = await handle.read(buf, 0, buf.length, position);
+        if (closing) return;
+        if (bytesRead > 0) {
+          position += bytesRead;
+          controller.enqueue(bytesRead < buf.length ? buf.subarray(0, bytesRead) : buf);
+        }
+        if (bytesRead === 0 || (end !== undefined && position > end)) {
+          controller.close();
+          await close();
+        }
+      } catch (error) {
+        await close();
+        throw error;
       }
-
-      position += bytesRead;
-      controller.enqueue(bytesRead < buf.length ? buf.subarray(0, bytesRead) : buf);
-
-      if (end !== undefined && position > end) {
-        controller.close();
-        await closeFileHandle();
-      }
-    },
-    async start() {
-      fileHandle = await open(filePath, 'r');
     },
   });
 };
