@@ -18,7 +18,7 @@ It is designed for Node.js and Bun servers that need a drop-in directory index w
 
 ## Requirements
 
-- Node.js `>=20.0.0`
+- Node.js `>=22.12.0`
 - Bun `>=1.2.0`
 - A Hono server runtime with filesystem access
 
